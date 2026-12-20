@@ -39,12 +39,12 @@ unittest::case::key() {
     local result
 
     ini::keyName result ini sec key || return 1
-    [[ "$result" == "ini_534543_4b4559" ]]
+    [[ "$result" == "ini_534543_4B4559" ]]
 }
 
 unittest::case::key-cap() {
     local result
 
     ini::keyName result INI SEC KEY || return 1
-    [[ "$result" == "INI_534543_4b4559" ]]
+    [[ "$result" == "INI_534543_4B4559" ]]
 }
