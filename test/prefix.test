@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 
+# bpm and the library are sourced from paths ShellCheck can not follow.
+# shellcheck disable=SC1091
 . bpm
 bpm::include unittest
 unittest::run
@@ -8,16 +10,45 @@ unittest::run
 # numbers depend on the Bash version (Bash 5.1 changed the generator), so
 # each test reads them first, then resets RANDOM=0 again before calling
 # ini::prefix. Must be done within each test otherwise it won't work.
+#
+# One extra number is read before resetting because some versions never
+# return the same number twice in a row; if the last number read was the
+# first one of the sequence, it would be skipped.
+#
+# Bash 4.0 does not repeat the sequence after RANDOM=0 at all. There the
+# tests can only check that the prefix looks right and is not in use.
 
 unittest::setup() {
     . ../libini
 }
 
+randomRepeats() {
+    local first
+
+    RANDOM=0
+    first=$RANDOM
+    : "$RANDOM"
+    RANDOM=0
+    [[ "$RANDOM" == "$first" ]]
+}
+
+unusedPrefix() {
+    [[ "$1" == ini_[0-9]* && "$1" != *[!a-z0-9_]* ]] || return 1
+    ! is::set "$1"
+}
+
 unittest::case::first-prefix() {
     local prefix r1
 
+    if ! randomRepeats; then
+        ini::prefix prefix || return 1
+        unusedPrefix "$prefix"
+        return
+    fi
+
     RANDOM=0
     r1=$RANDOM
+    : "$RANDOM"
     RANDOM=0
     ini::prefix prefix
     [[ "$prefix" == "ini_$r1" ]]
@@ -26,10 +57,17 @@ unittest::case::first-prefix() {
 unittest::case::second-prefix() {
     local prefix r1 r2 r3
 
+    if ! randomRepeats; then
+        ini::prefix prefix || return 1
+        unusedPrefix "$prefix"
+        return
+    fi
+
     RANDOM=0
     r1=$RANDOM
     r2=$RANDOM
     r3=$RANDOM
+    : "$RANDOM"
     RANDOM=0
 
     # Force a first level conflict
@@ -41,12 +79,19 @@ unittest::case::second-prefix() {
 unittest::case::third-prefix() {
     local prefix r1 r2 r3 r4 r5
 
+    if ! randomRepeats; then
+        ini::prefix prefix || return 1
+        unusedPrefix "$prefix"
+        return
+    fi
+
     RANDOM=0
     r1=$RANDOM
     r2=$RANDOM
     r3=$RANDOM
     r4=$RANDOM
     r5=$RANDOM
+    : "$RANDOM"
     RANDOM=0
 
     # Force two collisions in a row
@@ -54,4 +99,14 @@ unittest::case::third-prefix() {
     eval "ini_${r2}_$r3=true"
     ini::prefix prefix
     [[ "$prefix" == "ini_${r4}_$r5" ]]
+}
+
+unittest::case::prefix-is-unused() {
+    local prefix
+
+    ini::prefix prefix || return 1
+    unusedPrefix "$prefix" || return 1
+    ini::parse "$prefix" "key=value" || return 1
+    ini::get prefix "$prefix" "" key
+    [[ "$prefix" == "value" ]]
 }

@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+
+# bpm and the library are sourced from paths ShellCheck can not follow.
+# shellcheck disable=SC1091
 . bpm
 bpm::include unittest
 unittest::run
@@ -47,4 +50,21 @@ unittest::case::key-cap() {
 
     ini::keyName result INI SEC KEY || return 1
     [[ "$result" == "INI_534543_4B4559" ]]
+}
+
+unittest::case::empty-section() {
+    local result
+
+    ini::keyName result ini "" || return 1
+    [[ "$result" == "ini_" ]] || return 1
+    ini::keyName result ini "" key || return 1
+    [[ "$result" == "ini__4B4559" ]]
+}
+
+unittest::case::special-characters() {
+    local result
+
+    # Only hex digits are added to the prefix, whatever the name holds.
+    ini::keyName result ini "a b" "\$(x)" || return 1
+    [[ "$result" == "ini_412042_24285829" ]]
 }
