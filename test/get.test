@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+
+# bpm and the library are sourced from paths ShellCheck can not follow.
+# shellcheck disable=SC1091
 . bpm
 bpm::include unittest
 unittest::run
@@ -62,7 +65,7 @@ unittest::case::get-key() {
     local result
 
     # Fakey entry for the INI file
-    export ini_534543_4b4559="the value"
+    export ini_534543_4B4559="the value"
     result="not changed from before the call"
     ini::get result ini sec key || return 1
     [[ "$result" == "the value" ]]

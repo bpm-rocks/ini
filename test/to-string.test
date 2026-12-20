@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+
+# bpm and the library are sourced from paths ShellCheck can not follow.
+# shellcheck disable=SC1091
 . bpm
 bpm::include unittest
 unittest::run
@@ -21,4 +24,35 @@ unittest::case::simple() {
     ini::parse ini "$(cat to-string.ini)"
     ini::toString result ini
     [[ "$result" == $'ONE=1\nTWO=2\n\n[KEEP]\nTHREE=3\n\n' ]]
+}
+
+unittest::case::repeated-keys() {
+    local result
+
+    ini::parse ini "$(cat ../example/test.ini)"
+    ini::toString result ini
+    [[ "$result" == $'[SECTION NAME]\nKEY1=value1\nKEY 2=value 2\n\n[REPEATED]\nKEY=value1\nKEY=value2\nKEY=value3\nKEY=value4\nFEELING=happy\n\n' ]]
+}
+
+unittest::case::round-trip() {
+    local first second
+
+    ini::parse ini "$(cat ../example/test.ini)"
+    ini::toString first ini
+    ini::parse ini2 "$first"
+    ini::toString second ini2
+    [[ "$first" == "$second" ]]
+}
+
+unittest::case::target-named-like-internal-variables() {
+    # These are only written through their names in the loop below.
+    # shellcheck disable=SC2034
+    local key keys result section sections value values
+
+    ini::parse ini "key=value"
+
+    for result in key keys section sections value values; do
+        ini::toString "$result" ini || return 1
+        [[ "${!result}" == $'KEY=value\n\n' ]] || return 1
+    done
 }

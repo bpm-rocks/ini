@@ -1,0 +1,231 @@
+#!/usr/bin/env bash
+
+# bpm and the library are sourced from paths ShellCheck can not follow.
+# shellcheck disable=SC1091
+. bpm
+bpm::include unittest
+unittest::run
+
+# Variable names supplied by the caller (the INI prefix and the target
+# variable) end up in "local", "unset", indirect expansion and eval. A name
+# with an array subscript, such as z[$(cmd)], would run cmd. Every public
+# function must refuse such names without running anything.
+#
+# Names, values, sections and keys that come from the INI file itself are
+# hex encoded or only ever handled as data, so they must never run either.
+
+unittest::setup() {
+    . ../libini
+    marker=$(mktemp)
+    rm -f "$marker"
+    bad="z[\$(touch '$marker')]"
+}
+
+unittest::teardown() {
+    rm -f "$marker"
+}
+
+notInjected() {
+    [[ ! -e "$marker" ]]
+}
+
+unittest::case::parse-prefix() {
+    if ini::parse "$bad" "key=value"; then
+        return 1
+    fi
+
+    notInjected
+}
+
+unittest::case::get-prefix() {
+    local result
+
+    if ini::get result "$bad"; then
+        return 1
+    fi
+
+    notInjected
+}
+
+unittest::case::get-prefix-section() {
+    local result
+
+    if ini::get result "$bad" section; then
+        return 1
+    fi
+
+    notInjected
+}
+
+unittest::case::get-prefix-key() {
+    local result
+
+    if ini::get result "$bad" section key; then
+        return 1
+    fi
+
+    notInjected
+}
+
+unittest::case::get-target() {
+    ini::parse ini "key=value" || return 1
+
+    if ini::get "$bad" ini; then
+        return 1
+    fi
+
+    notInjected
+}
+
+unittest::case::get-target-key() {
+    ini::parse ini "key=value" || return 1
+
+    if ini::get "$bad" ini "" key; then
+        return 1
+    fi
+
+    notInjected
+}
+
+unittest::case::key-name-target() {
+    if ini::keyName "$bad" ini section key; then
+        return 1
+    fi
+
+    notInjected
+}
+
+unittest::case::key-name-prefix() {
+    local result
+
+    if ini::keyName result "$bad" section key; then
+        return 1
+    fi
+
+    notInjected
+}
+
+unittest::case::prefix-target() {
+    if ini::prefix "$bad"; then
+        return 1
+    fi
+
+    notInjected
+}
+
+unittest::case::set-prefix() {
+    if ini::set "$bad" section key value; then
+        return 1
+    fi
+
+    notInjected
+}
+
+unittest::case::remove-prefix() {
+    if ini::remove "$bad"; then
+        return 1
+    fi
+
+    notInjected
+}
+
+unittest::case::remove-prefix-section() {
+    if ini::remove "$bad" section; then
+        return 1
+    fi
+
+    notInjected
+}
+
+unittest::case::remove-prefix-key() {
+    if ini::remove "$bad" section key; then
+        return 1
+    fi
+
+    notInjected
+}
+
+unittest::case::to-string-target() {
+    ini::parse ini "key=value" || return 1
+
+    if ini::toString "$bad" ini; then
+        return 1
+    fi
+
+    notInjected
+}
+
+unittest::case::to-string-prefix() {
+    local result
+
+    if ini::toString result "$bad"; then
+        return 1
+    fi
+
+    notInjected
+}
+
+unittest::case::invalid-names() {
+    local name result
+
+    # The single quotes are intended: '$x' is a literal name to reject.
+    # shellcheck disable=SC2016
+    for name in "" 1abc a-b "a b" "a[0]" '$x' "a.b"; do
+        if ini::parse "$name" "key=value"; then
+            return 1
+        fi
+
+        if ini::get "$name" ini; then
+            return 1
+        fi
+
+        if ini::prefix "$name"; then
+            return 1
+        fi
+    done
+}
+
+unittest::case::valid-names() {
+    local result _ini
+
+    ini::parse _ini "key=value" || return 1
+    ini::get result _ini "" key || return 1
+    [[ "$result" == "value" ]] || return 1
+    ini::parse INI_2 "key=value" || return 1
+    ini::get result INI_2 "" key || return 1
+    [[ "$result" == "value" ]]
+}
+
+unittest::case::file-contents() {
+    local contents key keys result section sections
+
+    contents="[\$(touch '$marker')]
+\$(touch '$marker')=\`touch '$marker'\`
+[z[\$(touch '$marker')]]
+z[\$(touch '$marker')]=\$(touch '$marker')
+k=\${z[\$(touch '$marker')]}"
+
+    ini::parse ini "$contents" || return 1
+    ini::get sections ini || return 1
+
+    for section in "${sections[@]}"; do
+        ini::get keys ini "$section" || return 1
+
+        for key in ${keys[@]+"${keys[@]}"}; do
+            ini::get result ini "$section" "$key" || return 1
+        done
+    done
+
+    ini::toString result ini || return 1
+    ini::remove ini || return 1
+    notInjected
+}
+
+unittest::case::file-values-are-literal() {
+    local result
+
+    ini::parse ini "[\$(echo hi)]
+key=\$(echo hi) \`echo hi\` \${HOME} %s %n" || return 1
+    ini::get result ini "\$(echo hi)" key || return 1
+    [[ "$result" == "\$(echo hi) \`echo hi\` \${HOME} %s %n" ]]
+}

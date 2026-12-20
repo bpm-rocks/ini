@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 
+# bpm is found on PATH at runtime, so ShellCheck can not follow it.
+# shellcheck disable=SC1091
 . bpm
 bpm::include array
 bpm::include assign
@@ -24,34 +26,33 @@ bpm::include is
 #   ini::parse INI "$iniFileContents"
 #   ini::get target INI
 #   set | grep ^target=
-#   # target=([0]="" [1]="sectionName")
+#   # target=([0]="" [1]="SECTIONNAME")
 #
 #   ini::get target INI sectionName
 #   set | grep ^target=
-#   # target=([0]="keyName")
+#   # target=([0]="KEYNAME")
 #
 #   ini::get target INI sectionName keyName
 #   # target="theValue"
 #
-# Returns nothing
+# Returns 1 if the target or prefix is not a valid variable name.
 ini::get() {
     local keyName target value
 
     target=${1-}
+    ini::isName "$target" || return 1
     shift
-
-    # shellcheck disable=SC2068
-    ini::keyName keyName "$@"
+    ini::keyName keyName "$@" || return 1
 
     if [[ "$#" -lt 3 ]]; then
         if [[ -z "${!keyName+_}" ]]; then
             value=()
         else
+            # keyName is a checked prefix plus hex digits, so this is safe.
             # shellcheck disable=SC1087
             eval "value=( \${$keyName[@]+\"\${$keyName[@]}\"} )"
         fi
 
-        # shellcheck disable=SC2068
         local "$target" && assign::array "$target" ${value[@]+"${value[@]}"}
     elif ! is::set "$keyName"; then
         local "$target" && assign::value "$target" ""
@@ -70,24 +71,51 @@ ini::get() {
 #
 # Returns nothing.
 ini::initializePrefix() {
+    local emptySection
+
     assign::array "$1" ""
     ini::keyName emptySection "$1" ""
     assign::array "$emptySection"
 }
 
 
+# Private: Checks that a caller-supplied name is a plain variable name.
+#
+# Prefixes and target variable names are used with "local", "unset",
+# indirect expansion and eval. A name with an array subscript, such as
+# "z[$(cmd)]", would run cmd, so only letters, digits and underscores are
+# allowed, and the name can not start with a digit.
+#
+# $1 - Name to check.
+#
+# Returns 0 if the name is valid, 1 otherwise.
+ini::isName() {
+    [[ "${1-}" == [a-zA-Z_]* && "${1-}" != *[!a-zA-Z0-9_]* ]]
+}
+
+
 # Encode a prefix, section and key in order to generate a safe variable name
 # for Bash. All section names and key names are case insensitive.
 #
-# $1 - Prefix for environment variables, required.
-# $2 - Section, optional. Required if you want to access a key.
-# $3 - Key name, optional.
+# $1 - Target variable for the generated name.
+# $2 - Prefix for environment variables, required.
+# $3 - Section, optional. Required if you want to access a key.
+# $4 - Key name, optional.
+#
+# Examples
+#
+#   ini::keyName name INI sec key
+#   # name="INI_534543_4B4559"
+#
+# Returns 1 if the target or prefix is not a valid variable name.
 ini::keyName() {
     local name part target
 
-    target="$1"
+    target=${1-}
+    ini::isName "$target" || return 1
+    ini::isName "${2-}" || return 1
     shift
-    name="$1"
+    name=$1
 
     if [[ $# -gt 1 ]]; then
         string::toUpper part "$2"
@@ -110,6 +138,11 @@ ini::keyName() {
 # $1 - Prefix for environment variables that will be assigned.
 # $2 - INI file contents
 #
+# Lines starting with "#" or ";" (after leading whitespace) are comments and
+# are ignored. Comments after a value are kept as part of the value. A
+# backslash escapes the next character ("\\" is one backslash) and a
+# backslash at the end of a line joins it with the next line.
+#
 # Variables are stored in memory, encoded in hex to ensure the variable names
 # are valid variables.
 #
@@ -122,42 +155,52 @@ ini::keyName() {
 # example, the INI on the left will be parsed into variables similar to the
 # right side. Keep in mind that section names and keys are case insensitive.
 #
-# [Section1]       PREFIX=(SECTION1 SECTION2
-# Key=value
-# kEy=value2       PREFIX_SECTION1=(KEY)
+#     [Section1]       PREFIX=(SECTION1 SECTION2
+#     Key=value
+#     kEy=value2       PREFIX_SECTION1=(KEY)
 #
-# [Section2]       PREFIX_SECTION2=(ANOTHER)
-# another=value
-#                  PREFIX_SECTION1_KEY=(value value2 value3)
-# [SECTION1]
-# KEY=value3       PREFIX_SECTION2_ANOTHER=value
+#     [Section2]       PREFIX_SECTION2=(ANOTHER)
+#     another=value
+#                      PREFIX_SECTION1_KEY=(value value2 value3)
+#     [SECTION1]
+#     KEY=value3       PREFIX_SECTION2_ANOTHER=value
 #
 # You should not use the generated environment variables directly. Instead, use
 # the other utility functions (eg. `ini::get`) to access the values.
 #
-#     $1: Prefix for variables.
-#     $2: INI file contents
+# The prefix must be a plain variable name (letters, digits and underscores,
+# not starting with a digit). Use `ini::prefix` to get one that is not in use;
+# a prefix that matches a variable used inside these functions, such as
+# `value` or `sections`, does not work.
+#
+# Returns 1 if the prefix is not a valid variable name.
 ini::parse() {
-    local IFS line prefix section
+    local IFS key line prefix section value
 
-    prefix=$1
+    prefix=${1-}
+    ini::isName "$prefix" || return 1
     section=
     IFS=$'\n'
     ini::initializePrefix "$prefix"
 
+    # The line is read without -r on purpose: backslash escapes and line
+    # continuations have always been supported.
+    # shellcheck disable=SC2162
     while read line; do
         string::trim line "$line"
 
-        #: Eliminate comments starting with # or ;
-        line=${line#\#*}
-        line=${line#;*}
+        #: Skip comments starting with # or ;
+        if [[ "${line:0:1}" == "#" || "${line:0:1}" == ";" ]]; then
+            continue
+        fi
 
         if [[ "${line:0:1}" == '[' ]] && [[ "${line:${#line}-1}" == "]" ]]; then
             #: Remove brackets
             line=${line:1:${#line}-2}
             string::trim section "$line"
         elif [[ -n "$line" ]]; then
-            IFS="=" read key value <<< "$line"
+            #: -r because backslashes were already handled above.
+            IFS="=" read -r key value <<< "$line"
             string::trim key "$key"
 
             if [[ -n "$key" ]]; then
@@ -165,7 +208,7 @@ ini::parse() {
                 ini::set "$prefix" "$section" "$key" "$value"
             fi
         fi
-    done <<< "$2"
+    done <<< "${2-}"
 }
 
 
@@ -173,9 +216,11 @@ ini::parse() {
 #
 # $1 - Destination variable name for the INI prefix.
 #
-# Returns nothing.
+# Returns 1 if the destination is not a valid variable name.
 ini::prefix() {
     local prefix
+
+    ini::isName "${1-}" || return 1
 
     #: 1 in 32k
     prefix="ini_${RANDOM}"
@@ -193,15 +238,21 @@ ini::prefix() {
 # memory by unsetting environment variables. If no section is specified,
 # removes all of the INI from memory.
 #
+# Removing the root section (the section named "") removes its keys but
+# keeps the section, so keys added to it later are still written first.
+#
 # $1 - Prefix for environment variables, required.
 # $2 - Section name, optional.
 # $3 - Key name, optional.
 #
-# Returns nothing.
+# Returns 1 if the prefix is not a valid variable name.
 ini::remove() {
-    local index key keys encoded IFS upper
+    local encoded key keys upper
 
-    IFS=$'\n' # Needed for array slicing before Bash 4.0-rc1
+    ini::isName "${1-}" || return 1
+
+    # Lists are read with ini::get. assign::byRef would unset this
+    # function's local "keys" and write to the caller's variable instead.
 
     if [[ $# -gt 2 ]]; then
         # Remove key
@@ -210,23 +261,26 @@ ini::remove() {
 
         # Remove key from the section
         ini::keyName encoded "$1" "$2"
-        assign::byRef keys "$encoded"
+        ini::get keys "$1" "$2"
         string::toUpper upper "$3"
 
-        if array::indexOf index "$upper" ${keys[@]+"${keys[@]}"}; then
-            keys=("${keys[@]:0:index}" "${keys[@]:index+1}")
+        # Only update an existing key list, otherwise removing a missing
+        # key would create a list for a section that does not exist.
+        if array::contains "$upper" ${keys[@]+"${keys[@]}"}; then
+            ini::removeFromList "$encoded" "$upper" "${keys[@]}"
         fi
-
-        assign::array "$encoded" ${keys[@]+"${keys[@]}"}
     elif [[ $# -gt 1 ]]; then
         # Remove keys from section
         ini::keyName encoded "$1" "$2"
-        assign::byRef keys "$encoded"
+        ini::get keys "$1" "$2"
 
-        if [[ "${#keys[@]}" -gt 0 ]]; then
-            for key in "${keys[@]}"; do
-                ini::remove "$1" "$2" "$key"
-            done
+        for key in ${keys[@]+"${keys[@]}"}; do
+            ini::remove "$1" "$2" "$key"
+        done
+
+        # The root section is always the first one in the list; keep it.
+        if [[ -z "$2" ]]; then
+            return 0
         fi
 
         # Remove the section
@@ -234,26 +288,52 @@ ini::remove() {
 
         # Remove the section from the list of sections
         ini::keyName encoded "$1"
-        assign::byRef keys "$encoded"
+        ini::get keys "$1"
         string::toUpper upper "$2"
 
-        if array::indexOf index "$upper" ${keys[@]+"${keys[@]}"}; then
-            keys=("${keys[@]:0:index}" "${keys[@]:index+1}")
+        if array::contains "$upper" ${keys[@]+"${keys[@]}"}; then
+            ini::removeFromList "$encoded" "$upper" "${keys[@]}"
         fi
-
-        assign::array "$encoded" ${keys[@]+"${keys[@]}"}
     else
         # Remove sections
-        ini::keyName encoded "$1"
-        assign::byRef keys "$1"
+        ini::get keys "$1"
 
-        for key in "${keys[@]}"; do
+        for key in ${keys[@]+"${keys[@]}"}; do
             ini::remove "$1" "$key"
         done
 
-        # Remove the list
-        unset "$1"
+        # Remove the root section's key list and the list of sections
+        ini::keyName encoded "$1" ""
+        unset "$encoded" "$1"
     fi
+}
+
+
+# Private: Writes a list to a variable, leaving out one entry.
+#
+# Array slices ("${list[@]:1}") are joined into one word by Bash 3.2 when
+# IFS does not start with a space, so the list is filtered with a loop.
+#
+# $1 - Variable name for the new list.
+# $2 - Entry to leave out.
+# $@ - Entries of the list.
+#
+# Returns nothing.
+ini::removeFromList() {
+    local entry list skip target
+
+    target=$1
+    skip=$2
+    shift 2
+    list=()
+
+    for entry in "$@"; do
+        if [[ "$entry" != "$skip" ]]; then
+            list[${#list[@]}]=$entry
+        fi
+    done
+
+    assign::array "$target" ${list[@]+"${list[@]}"}
 }
 
 
@@ -267,16 +347,19 @@ ini::remove() {
 # $3 - Key, required.
 # $4 - Value, required.
 #
-# Returns nothing.
+# Returns 1 if the prefix is not a valid variable name.
 ini::set() {
     local keyEncoded keys keyUpper previousValue sectionEncoded sectionUpper sections
 
-    assign::byRef sections "$1"
+    ini::isName "${1-}" || return 1
 
-    if ! is::array sections; then
+    # Values are read with ini::get. assign::byRef and assign::value would
+    # unset this function's locals and write to the caller's variables.
+    if ! is::array "$1"; then
         ini::initializePrefix "$1"
-        sections=("")
     fi
+
+    ini::get sections "$1"
 
     string::toUpper sectionUpper "$2"
     ini::keyName sectionEncoded "$1" "$2"
@@ -284,7 +367,7 @@ ini::set() {
     ini::keyName keyEncoded "$1" "$2" "$3"
 
     if array::contains "$sectionUpper" ${sections[@]+"${sections[@]}"}; then
-        assign::byRef keys "$sectionEncoded"
+        ini::get keys "$1" "$2"
     else
         sections[${#sections[@]}]=$sectionUpper
         assign::array "$1" "${sections[@]}"
@@ -292,13 +375,8 @@ ini::set() {
     fi
 
     if array::contains "$keyUpper" ${keys[@]+"${keys[@]}"}; then
-        if ! is::array "$keyEncoded"; then
-            assign::value previousValue "${!keyEncoded}"
-            previousValue=( "$previousValue" )
-        else
-            assign::byRef previousValue "$keyEncoded"
-        fi
-
+        # A single value is a string and "${previousValue[@]}" still works.
+        ini::get previousValue "$1" "$2" "$3"
         assign::array "$keyEncoded" "${previousValue[@]}" "$4"
     else
         keys[${#keys[@]}]=$keyUpper
@@ -320,15 +398,17 @@ ini::set() {
 # $1 - Destination variable name for the string.
 # $2 - INI prefix
 #
-# Returns nothing.
+# Returns 1 if the destination or prefix is not a valid variable name.
 ini::toString() {
     local key keys nl prefix result section sections value values
 
-    prefix=$2
+    ini::isName "${1-}" || return 1
+    prefix=${2-}
     nl=$'\n'
-    ini::get sections "$prefix"
+    ini::get sections "$prefix" || return 1
     result=
-    for section in "${sections[@]}"; do
+
+    for section in ${sections[@]+"${sections[@]}"}; do
         keys=()
         ini::get keys "$prefix" "$section"
 
@@ -336,7 +416,7 @@ ini::toString() {
             # Skipping the section name for root entries always works
             # because it's always hardcoded as the first section name.
             if [[ -n "$section" ]]; then
-                result="$result[$section]$nl"
+                result="${result}[$section]$nl"
             fi
 
             for key in "${keys[@]}"; do
@@ -348,7 +428,7 @@ ini::toString() {
                         result="$result$key=$value$nl"
                     done
                 else
-                    result="$result$key=$values$nl"
+                    result="$result$key=${values[0]}$nl"
                 fi
             done
 

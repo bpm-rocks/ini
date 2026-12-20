@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
+
+# bpm and the library are sourced from paths ShellCheck can not follow.
+# shellcheck disable=SC1091
 . bpm
 bpm::include unittest
 unittest::run
 
 unittest::setup() {
     . ../libini
+    bpm::include is
     ini::set ini "" key value || return 1
     ini::set ini sectionName key value || return 1
     ini::set ini sectionName key2 value2 || return 1
@@ -35,4 +39,76 @@ unittest::case::removes-ini() {
     ini::remove ini || return 1
     ini::toString result ini
     [[ "$result" == "" ]]
+}
+
+unittest::case::removes-root-section() {
+    local result
+
+    ini::remove ini "" || return 1
+    ini::get result ini
+    [[ "${result[0]}" == "" ]] || return 1
+    ini::get result ini ""
+    [[ "${#result[@]}" -eq 0 ]] || return 1
+
+    # Keys added to the root section later must still be written before
+    # the first section header, otherwise they would move into it.
+    ini::set ini "" new value || return 1
+    ini::toString result ini
+    [[ "$result" == $'NEW=value\n\n[SECTIONNAME]\nKEY=value\nKEY2=value2\n\n[SECTIONNAME2]\nKEY=value\nKEY2=value2\n\n[SECTIONNAME3]\nKEY=value\n\n' ]]
+}
+
+unittest::case::removes-missing-key() {
+    local name result
+
+    ini::remove ini missing key || return 1
+    ini::remove ini sectionName missing || return 1
+    ini::keyName name ini missing
+    is::set "$name" && return 1
+    ini::get result ini sectionName
+    [[ "${#result[@]}" -eq 2 ]]
+}
+
+unittest::case::removes-missing-section() {
+    local result
+
+    ini::remove ini missing || return 1
+    ini::get result ini
+    [[ "${#result[@]}" -eq 4 ]]
+}
+
+unittest::case::removes-repeated-key() {
+    local result
+
+    ini::set ini sectionName key value2 || return 1
+    ini::remove ini SECTIONNAME KEY || return 1
+    ini::get result ini sectionName key
+    [[ "$result" == "" ]] || return 1
+    ini::get result ini sectionName
+    [[ "${#result[@]}" -eq 1 ]] || return 1
+    [[ "${result[0]}" == "KEY2" ]]
+}
+
+unittest::case::removes-all-variables() {
+    ini::remove ini missing key || return 1
+    ini::remove ini || return 1
+    is::set ini && return 1
+    [[ -z "$(compgen -v ini_)" ]]
+}
+
+unittest::case::does-not-change-caller-variables() {
+    local encoded index key keys upper
+
+    encoded="encoded"
+    index="index"
+    key="key"
+    keys="keys"
+    upper="upper"
+    ini::remove ini sectionName key || return 1
+    ini::remove ini sectionName2 || return 1
+    ini::remove ini || return 1
+    [[ "$encoded" == "encoded" ]] || return 1
+    [[ "$index" == "index" ]] || return 1
+    [[ "$key" == "key" ]] || return 1
+    [[ "$keys" == "keys" ]] || return 1
+    [[ "$upper" == "upper" ]]
 }

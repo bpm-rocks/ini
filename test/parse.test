@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+
+# bpm and the library are sourced from paths ShellCheck can not follow.
+# shellcheck disable=SC1091
 . bpm
 bpm::include unittest
 unittest::run
@@ -66,4 +69,71 @@ unittest::case::torture() {
     [[ "$result" == "value ; value" ]] || return 1
     ini::get result ini spaces key
     [[ "$result" == "value" ]] || return 1
+}
+
+unittest::case::comment-lines-ignored() {
+    local result
+
+    ini::parse ini "$(cat torture.ini)"
+    ini::get result ini "pound comment"
+    [[ "${#result[@]}" -eq 1 ]] || return 1
+    [[ "${result[0]}" == "KEY" ]] || return 1
+    ini::get result ini "semicolon comment"
+    [[ "${#result[@]}" -eq 1 ]] || return 1
+    [[ "${result[0]}" == "KEY" ]]
+}
+
+unittest::case::commented-out-settings-ignored() {
+    local result
+
+    ini::parse ini $'#[hidden]\n#key=value\n  ; other=value\n[shown]\n# key=value\n;key=value\nreal=yes'
+    ini::get result ini
+    [[ "${#result[@]}" -eq 2 ]] || return 1
+    [[ "${result[0]}" == "" ]] || return 1
+    [[ "${result[1]}" == "SHOWN" ]] || return 1
+    ini::get result ini ""
+    [[ "${#result[@]}" -eq 0 ]] || return 1
+    ini::get result ini shown
+    [[ "${#result[@]}" -eq 1 ]] || return 1
+    [[ "${result[0]}" == "REAL" ]]
+}
+
+unittest::case::does-not-change-caller-variables() {
+    local emptySection key keys line prefix previousValue section sections value
+
+    emptySection="empty section"
+    key="key"
+    keys="keys"
+    line="line"
+    prefix="prefix"
+    previousValue="previous value"
+    section="section"
+    sections="sections"
+    value="value"
+
+    # Repeated keys exercise the code that turns a value into a list.
+    ini::parse ini $'k=v\n[sec]\nk=v\nk=v2\nk=v3' || return 1
+    [[ "$emptySection" == "empty section" ]] || return 1
+    [[ "$key" == "key" ]] || return 1
+    [[ "$keys" == "keys" ]] || return 1
+    [[ "$line" == "line" ]] || return 1
+    [[ "$prefix" == "prefix" ]] || return 1
+    [[ "$previousValue" == "previous value" ]] || return 1
+    [[ "$section" == "section" ]] || return 1
+    [[ "$sections" == "sections" ]] || return 1
+    [[ "$value" == "value" ]]
+}
+
+unittest::case::backslashes() {
+    local result
+
+    # A backslash escapes the next character, so "\\" is one backslash.
+    ini::parse ini 'path=C:\\temp\\file' || return 1
+    ini::get result ini "" path
+    [[ "$result" == 'C:\temp\file' ]]
+}
+
+unittest::case::returns-zero() {
+    ini::parse ini "" || return 1
+    ini::parse ini "$(cat torture.ini)"
 }

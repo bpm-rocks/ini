@@ -7,7 +7,7 @@ Read an INI file into memory. Additional functions allow you to get the list of 
 Installation
 ============
 
-Add to you `bpm.ini` file the following dependency.
+Add to your `bpm.ini` file the following dependency.
 
     [dependencies]
     ini=*
@@ -28,7 +28,14 @@ Assume we have the following INI file, `example/test.ini`.
     key1=value1
 
     [Section Name]
-    key 2 = value 2A
+    key 2 = value 2
+
+    [repeated]
+    key=value1
+    key=value2
+    key=value3
+    feeling=happy
+    key=value4
 
 Here is the bulk of a script that would read the file and display information. It's also in the repository as `example/test-script`.
 
@@ -38,10 +45,13 @@ Here is the bulk of a script that would read the file and display information. I
     # Get a unique prefix for loading the file
     ini::prefix prefix
 
+    # Load the file into memory.
+    ini::parse "$prefix" "$(cat ./test.ini)"
+
     # Get the list of section names.
     ini::get sectionNames "$prefix"
     set | grep ^sectionNames=
-    # sectionNames=([0]="" [1]="SECTION NAME")
+    # sectionNames=([0]="" [1]="SECTION NAME" [2]="REPEATED")
 
     # Get the keys, note that the section is not case sensitive.
     ini::get keys "$prefix" "section name"
@@ -57,6 +67,10 @@ Here is the bulk of a script that would read the file and display information. I
     # key2='value 2'
 
 You will notice that the keys and sections are dealt in a case-insensitive way.
+
+Lines that start with `#` or `;` are comments. A backslash escapes the next character (use `\\` for one backslash) and a backslash at the end of a line joins it with the next line.
+
+Prefixes and target variable names must be plain variable names (letters, digits and underscores, not starting with a digit). The functions return 1 for anything else, so a name such as `z[$(cmd)]` can never run code. Use `ini::prefix` to get a prefix.
 
 
 API
@@ -84,16 +98,16 @@ Examples
     ini::parse INI "$iniFileContents"
     ini::get target INI
     set | grep ^target=
-    # target=([0]="" [1]="sectionName")
+    # target=([0]="" [1]="SECTIONNAME")
 
     ini::get target INI sectionName
     set | grep ^target=
-    # target=([0]="keyName")
+    # target=([0]="KEYNAME")
 
     ini::get target INI sectionName keyName
     # target="theValue"
 
-Returns nothing
+Returns 1 if the target or prefix is not a valid variable name.
 
 
 `ini::keyName()`
@@ -101,9 +115,17 @@ Returns nothing
 
 Encode a prefix, section and key in order to generate a safe variable name for Bash. All section names and key names are case insensitive.
 
-* $1 - Prefix for environment variables, required.
-* $2 - Section, optional. Required if you want to access a key.
-* $3 - Key name, optional.
+* $1 - Target variable for the generated name.
+* $2 - Prefix for environment variables, required.
+* $3 - Section, optional. Required if you want to access a key.
+* $4 - Key name, optional.
+
+Examples
+
+    ini::keyName name INI sec key
+    # name="INI_534543_4B4559"
+
+Returns 1 if the target or prefix is not a valid variable name.
 
 
 `ini::parse()`
@@ -114,6 +136,8 @@ Parses an INI file into the environment.
 * $1 - Prefix for environment variables that will be assigned.
 * $2 - INI file contents
 
+Lines starting with `#` or `;` (after leading whitespace) are comments and are ignored. Comments after a value are kept as part of the value. A backslash escapes the next character (`\\` is one backslash) and a backslash at the end of a line joins it with the next line.
+
 Variables are stored in memory, encoded in hex to ensure the variable names are valid variables.
 
     PREFIX=(array of unencoded section names)
@@ -122,15 +146,21 @@ Variables are stored in memory, encoded in hex to ensure the variable names are 
 
 Duplicated section names are merged together. Duplicated keys will have their values changed into an array so all of the values will be captured. For example, the INI on the left will be parsed into variables similar to the right side. Keep in mind that section names and keys are case insensitive.
 
-[Section1]       PREFIX=(SECTION1 SECTION2 Key=value kEy=value2       PREFIX_SECTION1=(KEY)
+    [Section1]       PREFIX=(SECTION1 SECTION2
+    Key=value
+    kEy=value2       PREFIX_SECTION1=(KEY)
 
-[Section2]       PREFIX_SECTION2=(ANOTHER) another=value                   PREFIX_SECTION1_KEY=(value value2 value3)
- [SECTION1] KEY=value3       PREFIX_SECTION2_ANOTHER=value
+    [Section2]       PREFIX_SECTION2=(ANOTHER)
+    another=value
+                     PREFIX_SECTION1_KEY=(value value2 value3)
+    [SECTION1]
+    KEY=value3       PREFIX_SECTION2_ANOTHER=value
 
 You should not use the generated environment variables directly. Instead, use the other utility functions (eg. `ini::get`) to access the values.
 
-      $1: Prefix for variables.
-      $2: INI file contents
+The prefix must be a plain variable name (letters, digits and underscores, not starting with a digit). Use `ini::prefix` to get one that is not in use; a prefix that matches a variable used inside these functions, such as `value` or `sections`, does not work.
+
+Returns 1 if the prefix is not a valid variable name.
 
 
 `ini::prefix()`
@@ -140,7 +170,7 @@ Generates a unique INI file prefix that has not yet been used.
 
 * $1 - Destination variable name for the INI prefix.
 
-Returns nothing.
+Returns 1 if the destination is not a valid variable name.
 
 
 `ini::remove()`
@@ -148,11 +178,13 @@ Returns nothing.
 
 Removes a key from a section or a section from a loaded INI. Frees up memory by unsetting environment variables. If no section is specified, removes all of the INI from memory.
 
+Removing the root section (the section named "") removes its keys but keeps the section, so keys added to it later are still written first.
+
 * $1 - Prefix for environment variables, required.
 * $2 - Section name, optional.
 * $3 - Key name, optional.
 
-Returns nothing.
+Returns 1 if the prefix is not a valid variable name.
 
 
 `ini::set()`
@@ -167,7 +199,7 @@ This will set the value if it isn't already assigned. If it is assigned, it will
 * $3 - Key, required.
 * $4 - Value, required.
 
-Returns nothing.
+Returns 1 if the prefix is not a valid variable name.
 
 
 `ini::toString()`
@@ -182,7 +214,7 @@ Think of it as a cleansing to see what's really parsed instead of losing data.
 * $1 - Destination variable name for the string.
 * $2 - INI prefix
 
-Returns nothing.
+Returns 1 if the destination or prefix is not a valid variable name.
 
 
 [//]: # (AUTOGENERATED FROM libini - END)

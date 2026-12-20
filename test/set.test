@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+
+# bpm and the library are sourced from paths ShellCheck can not follow.
+# shellcheck disable=SC1091
 . bpm
 bpm::include unittest
 unittest::run
@@ -9,6 +12,9 @@ unittest::setup() {
 
 unittest::case::creates-empty-section() {
     ini::set ini sectionName key value
+
+    # ini::set creates the "ini" array.
+    # shellcheck disable=SC2154
     [[ "${#ini[@]}" -eq 2 ]] || return 1
     [[ "${ini[0]}" == "" ]] || return 1
     [[ "${ini[1]}" == "SECTIONNAME" ]] || return 1
@@ -20,4 +26,64 @@ unittest::case::sets-value() {
     ini::set ini sectionName key value || return 1
     ini::get result ini sectionName key || return 1
     [[ "$result" == "value" ]]
+}
+
+unittest::case::case-insensitive() {
+    local result
+
+    ini::set ini sectionName key value || return 1
+    ini::set ini SECTIONNAME KEY value2 || return 1
+    ini::get result ini
+    [[ "${#result[@]}" -eq 2 ]] || return 1
+    ini::get result ini sectionname
+    [[ "${#result[@]}" -eq 1 ]] || return 1
+    ini::get result ini sectionname key
+    [[ "${#result[@]}" -eq 2 ]] || return 1
+    [[ "${result[0]}" == "value" ]] || return 1
+    [[ "${result[1]}" == "value2" ]]
+}
+
+unittest::case::repeated-key-becomes-list() {
+    local result
+
+    ini::set ini "" key "" || return 1
+    ini::set ini "" key "two words" || return 1
+    ini::set ini "" key "*" || return 1
+    ini::get result ini "" key
+    [[ "${#result[@]}" -eq 3 ]] || return 1
+    [[ "${result[0]}" == "" ]] || return 1
+    [[ "${result[1]}" == "two words" ]] || return 1
+    [[ "${result[2]}" == "*" ]]
+}
+
+unittest::case::adds-to-parsed-ini() {
+    local result
+
+    ini::parse ini $'[a]\nkey=value' || return 1
+    ini::set ini a other value2 || return 1
+    ini::set ini b key value3 || return 1
+    ini::toString result ini
+    [[ "$result" == $'[A]\nKEY=value\nOTHER=value2\n\n[B]\nKEY=value3\n\n' ]]
+}
+
+unittest::case::does-not-change-caller-variables() {
+    local keyEncoded keys keyUpper previousValue sectionEncoded sectionUpper sections
+
+    keyEncoded="keyEncoded"
+    keys="keys"
+    keyUpper="keyUpper"
+    previousValue="previousValue"
+    sectionEncoded="sectionEncoded"
+    sectionUpper="sectionUpper"
+    sections="sections"
+    ini::set ini sectionName key value || return 1
+    ini::set ini sectionName key value2 || return 1
+    ini::set ini sectionName key value3 || return 1
+    [[ "$keyEncoded" == "keyEncoded" ]] || return 1
+    [[ "$keys" == "keys" ]] || return 1
+    [[ "$keyUpper" == "keyUpper" ]] || return 1
+    [[ "$previousValue" == "previousValue" ]] || return 1
+    [[ "$sectionEncoded" == "sectionEncoded" ]] || return 1
+    [[ "$sectionUpper" == "sectionUpper" ]] || return 1
+    [[ "$sections" == "sections" ]]
 }

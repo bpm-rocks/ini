@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
-. bpm
-. ../libini
 
 # Go to the script's folder
-cd "${0%/*}"
+cd "${0%/*}" || exit 1
+
+# bpm and the library are sourced from paths ShellCheck can not follow.
+# shellcheck disable=SC1091
+. bpm
+# shellcheck disable=SC1091
+. ../libini
 
 # Get a unique prefix for loading the file.
-declare prefix
+declare prefix str
 ini::prefix prefix
 
 # Load the file into memory.
@@ -15,7 +19,7 @@ ini::parse "$prefix" "$(cat ./test.ini)"
 # Get the list of section names.
 ini::get sectionNames "$prefix"
 set | grep ^sectionNames=
-# sectionNames=([0]="" [1]="SECTION NAME")
+# sectionNames=([0]="" [1]="SECTION NAME" [2]="REPEATED")
 
 # Get the keys, note that the section is not case sensitive.
 ini::get keys "$prefix" "section name"
