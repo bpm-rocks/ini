@@ -7,8 +7,9 @@ bpm::include unittest
 unittest::run
 
 unittest::setup() {
+    bpm::include array || return 1
+    bpm::include string || return 1
     . ../libini
-    bpm::include is
     ini::set ini "" key value || return 1
     ini::set ini sectionName key value || return 1
     ini::set ini sectionName key2 value2 || return 1

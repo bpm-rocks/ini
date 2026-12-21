@@ -1,12 +1,7 @@
 #!/usr/bin/env bash
-
-# bpm is found on PATH at runtime, so ShellCheck can not follow it.
-# shellcheck disable=SC1091
-. bpm
-bpm::include array
-bpm::include assign
-bpm::include string
-bpm::include is
+#
+# Read INI files into memory. Needs array, assign, is and string; bpm loads
+# them first (see bpm.ini).
 
 
 # Retrieves a list of sections, list of keys, or a key's value.

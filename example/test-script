@@ -1,11 +1,17 @@
 #!/usr/bin/env bash
 
-# Go to the script's folder
-cd "${0%/*}" || exit 1
-
 # bpm and the library are sourced from paths ShellCheck can not follow.
 # shellcheck disable=SC1091
 . bpm
+# The library is sourced from this working copy, so load its dependencies
+# from bpm-modules first. (A project that depends on ini only needs
+# `bpm::include ini`.)
+bpm::include array
+bpm::include string
+
+# Go to the script's folder
+cd "${0%/*}" || exit 1
+
 # shellcheck disable=SC1091
 . ../libini
 

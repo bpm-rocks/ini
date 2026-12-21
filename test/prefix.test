@@ -19,6 +19,8 @@ unittest::run
 # tests can only check that the prefix looks right and is not in use.
 
 unittest::setup() {
+    bpm::include array || return 1
+    bpm::include string || return 1
     . ../libini
 }
 
