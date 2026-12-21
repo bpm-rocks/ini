@@ -171,7 +171,8 @@ ini::initializePrefix() {
 
 # Private: Returns a section or key name as it is stored. Names are
 # uppercased, so they are case insensitive, unless the INI was parsed with
-# `--keep-case`.
+# `--keep-case`. Only ASCII letters are uppercased, the same in every locale,
+# so `Ä` and `ä` stay different.
 #
 # $1 - Target variable.
 # $2 - Prefix, required. It must already be checked with ini::isName.
@@ -223,8 +224,13 @@ ini::isName() {
 #
 # Returns 1 if the target or prefix is not a valid variable name.
 ini::keyName() {
-    local name part target
+    local LC_ALL name part target
 
+    # Encode bytes, not characters, in every locale. string::toHex only sets
+    # LC_CTYPE, which LC_ALL overrides; with LC_ALL=C.UTF-8 on Bash 3.2 every
+    # character starting with the same byte got the same code, so `[ä]` and
+    # `[Ä]` were one section.
+    LC_ALL=C
     target=${1-}
     ini::isName "$target" || return 1
     ini::isName "${2-}" || return 1

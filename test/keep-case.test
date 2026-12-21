@@ -56,6 +56,58 @@ unittest::case::default-is-uppercase() {
     [[ "$result" == a ]]
 }
 
+unittest::case::default-folds-ascii-only-in-any-locale() {
+    local locale result
+
+    # Before 2.2.0, Bash 4.2+ in a UTF-8 locale folded "ä" to "Ä", and a
+    # Turkish locale could fold "i" to a dotted capital I. Names must be the
+    # same everywhere. Locales that are not installed print warnings, so
+    # stderr is hidden; the locale is named when the check fails.
+    for locale in C POSIX C.UTF-8 en_US.UTF-8 de_DE.UTF-8 tr_TR.UTF-8; do
+        (
+            LC_ALL=$locale
+            ini::parse ini $'[\xc3\xa4]\nk=lower\n[\xc3\x84]\nk=upper\n[mix\xc3\xa9i]\nKey=v' || exit 1
+            ini::get result ini
+            listIs result "" $'\xc3\xa4' $'\xc3\x84' $'MIX\xc3\xa9I' || exit 1
+            ini::getLast result ini $'\xc3\xa4' k || exit 1
+            [[ "$result" == lower ]] || exit 1
+            ini::getLast result ini $'\xc3\x84' K || exit 1
+            [[ "$result" == upper ]] || exit 1
+            ini::getLast result ini $'Mix\xc3\xa9i' key || exit 1
+            [[ "$result" == v ]] || exit 1
+            ini::get result ini $'mix\xc3\xa9i'
+            listIs result KEY
+        ) 2>/dev/null || {
+            echo "Failed with LC_ALL=$locale" >&2
+
+            return 1
+        }
+    done
+}
+
+unittest::case::names-are-encoded-as-bytes-in-any-locale() {
+    local locale
+
+    # Before 2.2.0, LC_ALL=C.UTF-8 on Bash 3.2 encoded only the first byte of
+    # each character, so é (C3 A9) and è (C3 A8) were the same name.
+    for locale in C C.UTF-8 en_US.UTF-8; do
+        (
+            LC_ALL=$locale
+            ini::keyName result ini $'\xc3\xa9' $'\xc3\xa8' || exit 1
+            [[ "$result" == ini_C3A9_C3A8 ]] || exit 1
+            ini::parse --keep-case ini $'[\xc3\xa9]\nk=1\n[\xc3\xa8]\nk=2' || exit 1
+            ini::getLast result ini $'\xc3\xa9' k || exit 1
+            [[ "$result" == 1 ]] || exit 1
+            ini::getLast result ini $'\xc3\xa8' k || exit 1
+            [[ "$result" == 2 ]]
+        ) 2>/dev/null || {
+            echo "Failed with LC_ALL=$locale" >&2
+
+            return 1
+        }
+    done
+}
+
 unittest::case::keeps-case-of-names() {
     local result
 
