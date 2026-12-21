@@ -101,9 +101,10 @@ unittest::case::commented-out-settings-ignored() {
 }
 
 unittest::case::does-not-change-caller-variables() {
-    local emptySection key keys line prefix previousValue section sections value
+    local emptySection keepCase key keys line prefix previousValue section sections value
 
     emptySection="empty section"
+    keepCase="keep case"
     key="key"
     keys="keys"
     line="line"
@@ -115,7 +116,9 @@ unittest::case::does-not-change-caller-variables() {
 
     # Repeated keys exercise the code that turns a value into a list.
     ini::parse ini $'k=v\n[sec]\nk=v\nk=v2\nk=v3' || return 1
+    ini::parse --keep-case ini2 $'k=v\n[Sec]\nk=v\nk=v2\nk=v3' || return 1
     [[ "$emptySection" == "empty section" ]] || return 1
+    [[ "$keepCase" == "keep case" ]] || return 1
     [[ "$key" == "key" ]] || return 1
     [[ "$keys" == "keys" ]] || return 1
     [[ "$line" == "line" ]] || return 1
@@ -126,13 +129,84 @@ unittest::case::does-not-change-caller-variables() {
     [[ "$value" == "value" ]]
 }
 
+# Lines are read as they are: backslashes are ordinary characters.
 unittest::case::backslashes() {
     local result
 
-    # A backslash escapes the next character, so "\\" is one backslash.
-    ini::parse ini 'path=C:\\temp\\file' || return 1
+    ini::parse ini 'path=C:\temp\file' || return 1
     ini::get result ini "" path
-    [[ "$result" == 'C:\temp\file' ]]
+    [[ "$result" == 'C:\temp\file' ]] || return 1
+
+    ini::parse ini 'double=a\\b\n\tc' || return 1
+    ini::get result ini "" double
+    [[ "$result" == 'a\\b\n\tc' ]]
+}
+
+# A backslash at the end of a line is kept and does not join the next line.
+unittest::case::trailing-backslash() {
+    local result
+
+    ini::parse ini $'dir=C:\\temp\\\nnext=value\n[s]\nlast=a\\' || return 1
+    ini::get result ini "" dir
+    # The backslash at the end is wanted.
+    # shellcheck disable=SC1003
+    [[ "$result" == 'C:\temp\' ]] || return 1
+    ini::get result ini "" next
+    [[ "$result" == "value" ]] || return 1
+    ini::get result ini s last
+    # shellcheck disable=SC1003
+    [[ "$result" == 'a\' ]]
+}
+
+# A section name or key with backslashes is kept as written.
+unittest::case::backslashes-in-names() {
+    local result
+
+    ini::parse ini $'[a\\b]\nc\\d=e' || return 1
+    ini::get result ini
+    [[ "${result[1]}" == 'A\B' ]] || return 1
+    ini::get result ini 'a\b'
+    [[ "${result[0]}" == 'C\D' ]] || return 1
+    ini::get result ini 'a\b' 'c\d'
+    [[ "$result" == e ]]
+}
+
+unittest::case::last-line-without-newline() {
+    local result
+
+    ini::parse ini $'[s]\na=1\nb=2' || return 1
+    ini::get result ini s b
+    [[ "$result" == 2 ]] || return 1
+
+    ini::parse ini $'[s]\na=1\nb=2\n' || return 1
+    ini::get result ini s b
+    [[ "$result" == 2 ]] || return 1
+
+    # Only the last line, without a newline.
+    ini::parse ini 'only=one' || return 1
+    ini::get result ini "" only
+    [[ "$result" == one ]]
+}
+
+# The value is everything after the first "=", including a "=" at the end.
+unittest::case::equals-signs-in-values() {
+    local result
+
+    ini::parse ini $'token=abc=\npad=abc==\nurl=a=b=c\nempty=\neq==\nnone' || return 1
+    ini::get result ini "" token
+    [[ "$result" == "abc=" ]] || return 1
+    ini::get result ini "" pad
+    [[ "$result" == "abc==" ]] || return 1
+    ini::get result ini "" url
+    [[ "$result" == "a=b=c" ]] || return 1
+    ini::get result ini "" empty
+    [[ "$result" == "" ]] || return 1
+    ini::get result ini "" eq
+    [[ "$result" == "=" ]] || return 1
+    ini::get result ini ""
+    [[ "${result[*]}" == "TOKEN PAD URL EMPTY EQ NONE" ]] || return 1
+    ini::get result ini "" none
+    [[ "$result" == "" ]]
 }
 
 unittest::case::returns-zero() {

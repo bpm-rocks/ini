@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+
+# ini::getAll and ini::getLast read keys that may be repeated.
+
+# bpm and the library are sourced from paths ShellCheck can not follow.
+# shellcheck disable=SC1091
+. bpm
+bpm::include unittest
+unittest::run
+
+unittest::setup() {
+    bpm::include array || return 1
+    bpm::include string || return 1
+    . ../libini
+    ini::parse ini $'top=t\n[alpha]\npath=old\ntag=v1\npath=/src/alpha\ntag=v2\ntag=v3\nempty=\n[beta]\ntag=b1\n[alpha]\ntag=v4' || return 1
+}
+
+# Checks that the list in the variable named $1 is exactly the rest of the
+# arguments.
+listIs() {
+    local expected i list
+
+    eval "list=( \${$1[@]+\"\${$1[@]}\"} )"
+    shift
+    expected=( "$@" )
+
+    if [[ "${#list[@]}" != "${#expected[@]}" ]]; then
+        echo "Expected ${#expected[@]} entries, got ${#list[@]}: ${list[*]-}" >&2
+
+        return 1
+    fi
+
+    for (( i = 0; i < ${#expected[@]}; i++ )); do
+        if [[ "${list[i]}" != "${expected[i]}" ]]; then
+            echo "Entry $i: expected [${expected[i]}], got [${list[i]}]" >&2
+
+            return 1
+        fi
+    done
+}
+
+unittest::case::get-all-repeated-key-in-order() {
+    local tags
+
+    # Repeated sections are merged, so v4 comes last.
+    ini::getAll tags ini alpha tag || return 1
+    listIs tags v1 v2 v3 v4
+}
+
+unittest::case::get-all-single-key() {
+    local tags
+
+    ini::getAll tags ini beta tag || return 1
+    listIs tags b1 || return 1
+    ini::getAll tags ini "" top || return 1
+    listIs tags t || return 1
+    ini::getAll tags ini alpha empty || return 1
+    listIs tags ""
+}
+
+unittest::case::get-all-missing-key() {
+    local tags
+
+    ini::getAll tags ini alpha missing || return 1
+    listIs tags || return 1
+    ini::getAll tags ini missing tag || return 1
+    listIs tags
+}
+
+# The target is replaced as a whole: values from an earlier, longer list do
+# not stay behind.
+unittest::case::get-all-replaces-target() {
+    # Read by name in listIs.
+    # shellcheck disable=SC2034
+    local tags
+
+    ini::getAll tags ini alpha tag || return 1
+    ini::getAll tags ini beta tag || return 1
+    listIs tags b1 || return 1
+    ini::getAll tags ini alpha tag || return 1
+    ini::getAll tags ini alpha missing || return 1
+    listIs tags
+}
+
+unittest::case::get-last() {
+    local path
+
+    ini::getLast path ini alpha path || return 1
+    [[ "$path" == "/src/alpha" ]] || return 1
+    ini::getLast path ini alpha tag || return 1
+    [[ "$path" == v4 ]] || return 1
+    ini::getLast path ini beta tag || return 1
+    [[ "$path" == b1 ]] || return 1
+    ini::getLast path ini alpha missing || return 1
+    [[ "$path" == "" ]] || return 1
+    ini::getLast path ini alpha empty || return 1
+    [[ "$path" == "" ]]
+}
+
+unittest::case::names-are-case-insensitive-by-default() {
+    local result
+
+    ini::getAll result ini ALPHA Tag || return 1
+    listIs result v1 v2 v3 v4 || return 1
+    ini::getLast result ini Alpha PATH || return 1
+    [[ "$result" == "/src/alpha" ]]
+}
+
+unittest::case::keep-case() {
+    local result
+
+    ini::parse --keep-case kc $'[Alpha]\nTag=1\ntag=2\nTag=3' || return 1
+    ini::getAll result kc Alpha Tag || return 1
+    listIs result 1 3 || return 1
+    ini::getAll result kc alpha Tag || return 1
+    listIs result || return 1
+    ini::getLast result kc Alpha tag || return 1
+    [[ "$result" == 2 ]]
+}
+
+# Targets that match the functions' own local variables still work.
+unittest::case::target-names-match-locals() {
+    # Read by name in listIs.
+    # shellcheck disable=SC2034
+    local keyName target value values
+
+    ini::getAll values ini alpha tag || return 1
+    listIs values v1 v2 v3 v4 || return 1
+    ini::getAll keyName ini beta tag || return 1
+    listIs keyName b1 || return 1
+    ini::getLast value ini alpha path || return 1
+    [[ "$value" == "/src/alpha" ]] || return 1
+    ini::getLast target ini beta tag || return 1
+    [[ "$target" == b1 ]]
+}
+
+unittest::case::bad-arguments() {
+    local marker result
+
+    marker=$(mktemp) || return 1
+    rm -f "$marker"
+
+    ini::getAll result ini alpha && return 1
+    ini::getLast result ini alpha && return 1
+    ini::getAll "z[\$(touch '$marker')]" ini alpha tag && return 1
+    ini::getLast "z[\$(touch '$marker')]" ini alpha tag && return 1
+    ini::getAll result "z[\$(touch '$marker')]" alpha tag && return 1
+    ini::getLast result "z[\$(touch '$marker')]" alpha tag && return 1
+    [[ ! -e "$marker" ]]
+}

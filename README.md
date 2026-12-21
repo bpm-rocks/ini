@@ -10,11 +10,12 @@ Read INI files into memory, then list sections and keys, get and set values, rem
     ini::prefix prefix
     ini::parse "$prefix" "$(cat settings.ini)"
     ini::get sections "$prefix"            # ("" "SERVER" ...)
-    ini::get port "$prefix" server port    # "8080"
+    ini::getLast port "$prefix" server port    # "8080"
+    ini::getAll hosts "$prefix" server alias   # every "alias=" line, in order
     ini::set "$prefix" server host example.com
     ini::toString text "$prefix"
 
-Section and key names are case insensitive. Every function stores its result in the variable named by the first argument, so no subshell is needed.
+Section and key names are case insensitive unless the file is parsed with `ini::parse --keep-case`. Every function stores its result in the variable named by the first argument, so no subshell is needed.
 
 
 Installation
@@ -23,7 +24,7 @@ Installation
 Add to your `bpm.ini` file the following dependency.
 
     [dependencies]
-    ini=^2.0.0
+    ini=^2.1.0
 
 Run `bpm install` to add the library with its dependencies. Finally, use it in your scripts.
 
@@ -92,9 +93,55 @@ Here is the bulk of a script that reads the file and displays information. The f
 
 Repeated keys (`key` in `[repeated]`) become an array of all their values. Repeated sections are merged.
 
-Lines that start with `#` or `;` are comments. A backslash escapes the next character (use `\\` for one backslash) and a backslash at the end of a line joins it with the next line.
+Lines that start with `#` or `;` are comments.
 
 Prefixes and target variable names must be plain variable names (letters, digits and underscores, not starting with a digit). The functions return 1 for anything else, so a name such as `z[$(cmd)]` can never run code. Use `ini::prefix` to get a prefix.
+
+
+Repeated keys
+=============
+
+A key that is written more than once keeps every value, in the order of the file, even when its section is repeated. Two functions read keys whatever their count:
+
+* `ini::getAll TARGET PREFIX SECTION KEY` always sets an array: every value in order, one value for a single key, or no values for a missing key. The target is replaced as a whole.
+* `ini::getLast TARGET PREFIX SECTION KEY` sets a string: the last value, as most INI readers do for keys that should be written once, or an empty string for a missing key.
+
+For this file:
+
+    [alpha]
+    path = ~/old
+    path = ~/src/alpha
+    tag = v1.0
+    tag = v1.1
+
+the functions give:
+
+    ini::getAll tags "$prefix" alpha tag       # tags=("v1.0" "v1.1")
+    ini::getLast path "$prefix" alpha path     # path="~/src/alpha"
+
+`ini::get` still returns a string for a single value and an array for a repeated key. It writes a string into the target without clearing it, so a target that held a longer array keeps its other elements. Prefer `ini::getAll` and `ini::getLast` for keys.
+
+
+Keeping the case of names
+=========================
+
+By default, section and key names are uppercased: `[Alpha]` and `[ALPHA]` are the same section, lookups ignore case, and lists of sections and keys are in upper case. To keep names as they are written, parse with `--keep-case`:
+
+    ini::parse --keep-case "$prefix" "$(cat projects.ini)"
+    ini::get sections "$prefix"            # ("" "Alpha" "beta")
+    ini::getLast path "$prefix" Alpha path
+
+With `--keep-case`, names are compared exactly: `[Alpha]` and `[alpha]` are two sections, and `ini::get`, `ini::getAll`, `ini::getLast`, `ini::set` and `ini::remove` need the name as written. The setting belongs to the prefix; it lasts until the prefix is parsed again (with or without the option) or removed with `ini::remove PREFIX`. To build an INI with `ini::set` that keeps case, start with `ini::parse --keep-case "$prefix" ""`.
+
+Names are only ever used as data. They are hex encoded to make the variable names, in either mode, so names such as `a$(touch x)`, `a;b`, `../x` or names with spaces are safe and come back unchanged.
+
+
+Backslashes and equals signs
+============================
+
+Lines are read as they are. A backslash is an ordinary character: `path=C:\temp\` gives `C:\temp\`, and a line that ends with a backslash is not joined with the next line. A key's value is everything after the first `=`, so `token=abc=` gives `abc=`. The last line does not need to end with a newline.
+
+Before 2.1.0, a backslash escaped the next character (`\\` was one backslash), a backslash at the end of a line joined it with the next line, and a single `=` at the end of a value was dropped. Files that used `\\` for one backslash now get two.
 
 
 API
@@ -131,13 +178,62 @@ Examples
     ini::get target INI sectionName keyName
     # target="theValue"
 
+A key's value is a string when the key is written once and an array when it is repeated. A string is written into the target without clearing it first, so if the target already holds an array, the other elements stay. Use `ini::getAll` or `ini::getLast` to read keys, especially keys that may be repeated.
+
 Returns 1 if the target or prefix is not a valid variable name.
+
+
+`ini::getAll()`
+---------------
+
+Retrieves every value of a key as an array, in the order they appeared. A key that is written once gives an array with one value and a missing key gives an empty array. The target is always replaced as a whole, so this is the safe way to read keys that may be repeated, such as several `tag=` lines.
+
+* $1 - Target variable.
+* $2 - Prefix, required.
+* $3 - Section, required.
+* $4 - Key name, required.
+
+Examples
+
+    # [alpha]
+    # tag = v1
+    # tag = v2
+
+    ini::getAll tags INI alpha tag
+    # tags=([0]="v1" [1]="v2")
+
+    ini::getAll tags INI alpha missing
+    # tags=()
+
+Returns 1 if the target or prefix is not a valid variable name or if an argument is missing.
+
+
+`ini::getLast()`
+----------------
+
+Retrieves the last value of a key as a string. Use this for keys that should only be written once: when a key is repeated, the last one wins, as in most INI readers. A missing key gives an empty string.
+
+* $1 - Target variable.
+* $2 - Prefix, required.
+* $3 - Section, required.
+* $4 - Key name, required.
+
+Examples
+
+    # [alpha]
+    # path = old
+    # path = ~/src/alpha
+
+    ini::getLast path INI alpha path
+    # path="~/src/alpha"
+
+Returns 1 if the target or prefix is not a valid variable name or if an argument is missing.
 
 
 `ini::keyName()`
 ----------------
 
-Encode a prefix, section and key in order to generate a safe variable name for Bash. All section names and key names are case insensitive.
+Encode a prefix, section and key in order to generate a safe variable name for Bash. Section names and key names are case insensitive unless the INI was parsed with `--keep-case` (see `ini::parse`).
 
 * $1 - Target variable for the generated name.
 * $2 - Prefix for environment variables, required.
@@ -157,10 +253,17 @@ Returns 1 if the target or prefix is not a valid variable name.
 
 Parses an INI file into the environment.
 
+* --keep-case - Optional. Keep the case of section and key names. They are
+
+    stored as written and looked up exactly, so `[Alpha]` and
+    `[alpha]` are two sections. Every function that uses this
+    prefix follows the setting until the prefix is parsed again
+    or removed with `ini::remove PREFIX`.
+
 * $1 - Prefix for environment variables that will be assigned.
 * $2 - INI file contents
 
-Lines starting with `#` or `;` (after leading whitespace) are comments and are ignored. Comments after a value are kept as part of the value. A backslash escapes the next character (`\\` is one backslash) and a backslash at the end of a line joins it with the next line.
+Lines starting with `#` or `;` (after leading whitespace) are comments and are ignored. Comments after a value are kept as part of the value. Every other line is read as it is: a backslash is an ordinary character, so `path=C:\temp\` keeps both backslashes, and a line that ends with a backslash is not joined with the next line. (Before 2.1.0, a backslash escaped the next character and joined lines.) A key's value is everything after the first `=`. Spaces around names and values are removed. The last line does not need to end with a newline.
 
 Variables are stored in memory, encoded in hex to ensure the variable names are valid variables.
 
@@ -168,7 +271,7 @@ Variables are stored in memory, encoded in hex to ensure the variable names are 
     PREFIX_SECTIONENCODED=(array of unencoded key names)
     PREFIX_SECTIONENCODED_KEYENCODED=value
 
-Duplicated section names are merged together. Duplicated keys will have their values changed into an array so all of the values will be captured. For example, the INI on the left will be parsed into variables similar to the right side. Keep in mind that section names and keys are case insensitive.
+Duplicated section names are merged together. Duplicated keys will have their values changed into an array so all of the values will be captured, in order; read them with `ini::getAll` (every value) or `ini::getLast` (the last value, for keys that should only be written once). For example, the INI on the left will be parsed into variables similar to the right side. Keep in mind that section names and keys are case insensitive unless `--keep-case` is used; then the names keep their case and only names that are written the same are merged.
 
     [Section1]       PREFIX=(SECTION1 SECTION2
     Key=value
@@ -183,6 +286,15 @@ Duplicated section names are merged together. Duplicated keys will have their va
 You should not use the generated environment variables directly. Instead, use the other utility functions (eg. `ini::get`) to access the values.
 
 The prefix must be a plain variable name (letters, digits and underscores, not starting with a digit). Use `ini::prefix` to get one that is not in use; a prefix that matches a variable used inside these functions, such as `value` or `sections`, does not work.
+
+Examples
+
+    ini::prefix prefix
+    ini::parse --keep-case "$prefix" $'[Alpha]\nPath = ~/src/alpha'
+    ini::get sections "$prefix"
+    # sections=([0]="" [1]="Alpha")
+    ini::getLast path "$prefix" Alpha Path
+    # path="~/src/alpha"
 
 Returns 1 if the prefix is not a valid variable name.
 
@@ -239,6 +351,7 @@ Think of it as a cleansing to see what's really parsed instead of losing data.
 * $2 - INI prefix
 
 Returns 1 if the destination or prefix is not a valid variable name.
+
 
 
 [//]: # (AUTOGENERATED FROM libini - END)

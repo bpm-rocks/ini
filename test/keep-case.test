@@ -1,0 +1,239 @@
+#!/usr/bin/env bash
+
+# ini::parse --keep-case keeps the case of section and key names.
+
+# bpm and the library are sourced from paths ShellCheck can not follow.
+# shellcheck disable=SC1091
+. bpm
+bpm::include unittest
+unittest::run
+
+unittest::setup() {
+    bpm::include array || return 1
+    bpm::include string || return 1
+    . ../libini
+    marker=$(mktemp)
+    rm -f "$marker"
+}
+
+unittest::teardown() {
+    rm -f "$marker"
+}
+
+# Checks that the list in the variable named $1 is exactly the rest of the
+# arguments.
+listIs() {
+    local expected i list
+
+    eval "list=( \${$1[@]+\"\${$1[@]}\"} )"
+    shift
+    expected=( "$@" )
+
+    if [[ "${#list[@]}" != "${#expected[@]}" ]]; then
+        echo "Expected ${#expected[@]} entries, got ${#list[@]}: ${list[*]-}" >&2
+
+        return 1
+    fi
+
+    for (( i = 0; i < ${#expected[@]}; i++ )); do
+        if [[ "${list[i]}" != "${expected[i]}" ]]; then
+            echo "Entry $i: expected [${expected[i]}], got [${list[i]}]" >&2
+
+            return 1
+        fi
+    done
+}
+
+unittest::case::default-is-uppercase() {
+    local result
+
+    ini::parse ini $'[Alpha]\nPath=a' || return 1
+    ini::get result ini
+    listIs result "" ALPHA || return 1
+    ini::get result ini alpha
+    listIs result PATH || return 1
+    ini::get result ini aLpHa pAtH
+    [[ "$result" == a ]]
+}
+
+unittest::case::keeps-case-of-names() {
+    local result
+
+    ini::parse --keep-case ini $'top=1\n[Alpha]\nPath=/src/alpha\nremoteURL=git@example.com:a.git' || return 1
+    ini::get result ini
+    listIs result "" Alpha || return 1
+    ini::get result ini ""
+    listIs result top || return 1
+    ini::get result ini Alpha
+    listIs result Path remoteURL || return 1
+    ini::get result ini Alpha Path
+    [[ "$result" == "/src/alpha" ]] || return 1
+    ini::get result ini Alpha remoteURL
+    [[ "$result" == "git@example.com:a.git" ]]
+}
+
+unittest::case::lookups-are-case-sensitive() {
+    local result
+
+    ini::parse --keep-case ini $'[Alpha]\nPath=a' || return 1
+    ini::get result ini alpha
+    listIs result || return 1
+    ini::get result ini Alpha path
+    [[ "$result" == "" ]] || return 1
+    ini::get result ini ALPHA PATH
+    [[ "$result" == "" ]]
+}
+
+unittest::case::names-that-differ-in-case-are-separate() {
+    local result
+
+    ini::parse --keep-case ini $'[alpha]\nkey=1\nKey=2\n[Alpha]\nkey=3\n[alpha]\nkey=4' || return 1
+    ini::get result ini
+    listIs result "" alpha Alpha || return 1
+    ini::get result ini alpha
+    listIs result key Key || return 1
+    ini::get result ini alpha key
+    listIs result 1 4 || return 1
+    ini::get result ini alpha Key
+    [[ "$result" == 2 ]] || return 1
+    ini::get result ini Alpha key
+    [[ "$result" == 3 ]]
+}
+
+unittest::case::set-and-remove-keep-case() {
+    local result
+
+    ini::parse --keep-case ini "" || return 1
+    ini::set ini Beta Tag v1 || return 1
+    ini::set ini Beta tag v2 || return 1
+    ini::set ini Beta Tag v3 || return 1
+    ini::get result ini
+    listIs result "" Beta || return 1
+    ini::get result ini Beta
+    listIs result Tag tag || return 1
+    ini::get result ini Beta Tag
+    listIs result v1 v3 || return 1
+
+    ini::remove ini Beta tag || return 1
+    ini::get result ini Beta
+    listIs result Tag || return 1
+
+    # A name in another case is a different key and is not there.
+    ini::remove ini Beta TAG || return 1
+    ini::get result ini Beta
+    listIs result Tag || return 1
+
+    ini::remove ini Beta || return 1
+    ini::get result ini
+    listIs result ""
+}
+
+unittest::case::to-string-keeps-case() {
+    local result
+
+    ini::parse --keep-case ini $'[Alpha]\nPath = a\nTag=1\nTag=2' || return 1
+    ini::toString result ini || return 1
+    [[ "$result" == $'[Alpha]\nPath=a\nTag=1\nTag=2\n\n' ]]
+}
+
+# The setting belongs to the prefix. Parsing again without the option, or
+# removing the whole INI, goes back to uppercase names.
+unittest::case::setting-is-per-prefix() {
+    local result
+
+    ini::parse --keep-case one $'[Alpha]\nk=1' || return 1
+    ini::parse two $'[Alpha]\nk=1' || return 1
+    ini::get result one
+    listIs result "" Alpha || return 1
+    ini::get result two
+    listIs result "" ALPHA || return 1
+
+    ini::parse one $'[Alpha]\nk=1' || return 1
+    ini::get result one
+    listIs result "" ALPHA || return 1
+
+    ini::parse --keep-case one $'[Alpha]\nk=1' || return 1
+    ini::remove one || return 1
+    is::set one_KEEP_CASE && return 1
+    ini::set one Alpha k 1 || return 1
+    ini::get result one
+    listIs result "" ALPHA
+}
+
+unittest::case::option-checks-the-prefix() {
+    if ini::parse --keep-case "z[\$(touch '$marker')]" "k=v"; then
+        return 1
+    fi
+
+    if ini::parse --keep-case "" "k=v"; then
+        return 1
+    fi
+
+    [[ ! -e "$marker" ]]
+}
+
+# Hostile section and key names, with and without --keep-case, are only
+# data: nothing runs, the names come back exactly (or uppercased) and the
+# variables made for them are plain names.
+unittest::case::hostile-names() {
+    local contents mode name names result upper var
+
+    # The names are written as is, without expanding anything.
+    # shellcheck disable=SC2016
+    names=(
+        "a\$(touch '$marker')"
+        "a\`touch '$marker'\`"
+        'a;b'
+        '../x'
+        'a b'
+        'x[$(touch m)]'
+        '${HOME}'
+        "a'b\"c"
+        'a|b&c>d<e'
+        '-n'
+        '*'
+    )
+    contents=""
+
+    for name in "${names[@]}"; do
+        contents+="[$name]"$'\n'"$name=value of $name"$'\n'
+    done
+
+    for mode in keep default; do
+        if [[ "$mode" == keep ]]; then
+            ini::parse --keep-case ini "$contents" || return 1
+        else
+            ini::parse ini "$contents" || return 1
+        fi
+
+        [[ ! -e "$marker" && ! -e m ]] || return 1
+        ini::get result ini
+
+        if [[ "${#result[@]}" != $(( ${#names[@]} + 1 )) ]]; then
+            echo "Expected $(( ${#names[@]} + 1 )) sections in $mode mode, got ${#result[@]}" >&2
+
+            return 1
+        fi
+
+        for name in "${names[@]}"; do
+            upper=$name
+
+            if [[ "$mode" == default ]]; then
+                string::toUpper upper "$name"
+            fi
+
+            array::contains "$upper" "${result[@]}" || return 1
+            ini::get result ini "$name"
+            listIs result "$upper" || return 1
+            ini::get result ini "$name" "$name"
+            [[ "$result" == "value of $name" ]] || return 1
+            ini::keyName var ini "$name" "$name"
+            [[ "$var" == ini_[0-9A-F]*_[0-9A-F]* && "$var" != *[!a-zA-Z0-9_]* ]] || return 1
+            ini::get result ini
+        done
+
+        ini::toString result ini || return 1
+        ini::remove ini || return 1
+        [[ ! -e "$marker" && ! -e m ]] || return 1
+    done
+}
