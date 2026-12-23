@@ -25,7 +25,7 @@ unittest::case::simple() {
 
     ini::parse ini "$(cat to-string.ini)"
     ini::toString result ini
-    [[ "$result" == $'ONE=1\nTWO=2\n\n[KEEP]\nTHREE=3\n\n' ]]
+    [[ "$result" == $'ONE=1\nTWO=2\n\n[REMOVED]\n\n[KEEP]\nTHREE=3\n\n' ]]
 }
 
 unittest::case::repeated-keys() {

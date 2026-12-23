@@ -55,10 +55,13 @@ ini::get() {
         fi
 
         local "$target" && assign::array "$target" ${value[@]+"${value[@]}"}
-    elif ! is::set "$keyName"; then
-        local "$target" && assign::value "$target" ""
+    elif ini::isList "$keyName"; then
+        # keyName is a checked prefix plus hex digits, so this is safe.
+        # shellcheck disable=SC1087
+        eval "value=( \"\${$keyName[@]}\" )"
+        local "$target" && assign::array "$target" "${value[@]}"
     else
-        local "$target" && assign::byRef "$target" "$keyName"
+        local "$target" && assign::value "$target" "${!keyName-}"
     fi
 }
 
@@ -98,11 +101,11 @@ ini::getAll() {
     ini::keyName keyName "$1" "$2" "$3" || return 1
     values=()
 
-    if is::array "$keyName"; then
+    if ini::isList "$keyName"; then
         # keyName is a checked prefix plus hex digits, so this is safe.
         # shellcheck disable=SC1087
         eval "values=( \"\${$keyName[@]}\" )"
-    elif is::set "$keyName"; then
+    elif [[ -n "${!keyName+_}" ]]; then
         values=( "${!keyName}" )
     fi
 
@@ -140,15 +143,29 @@ ini::getLast() {
     ini::keyName keyName "$1" "$2" "$3" || return 1
     value=
 
-    if is::array "$keyName"; then
+    if ini::isList "$keyName"; then
         # Lists are never sparse. Negative subscripts need Bash 4.3.
         # shellcheck disable=SC1087
         eval "value=\${$keyName[\${#$keyName[@]} - 1]}"
-    elif is::set "$keyName"; then
-        value=${!keyName}
+    else
+        value=${!keyName-}
     fi
 
     local "$target" && assign::value "$target" "$value"
+}
+
+
+# Private: Tells if a key holds a list of values. A key that is written
+# once is a string and a repeated key is an array of two or more values, so
+# this checks for a second value. This is much faster than is::array, which
+# runs a subshell.
+#
+# $1 - Encoded key name (from ini::keyName).
+#
+# Returns 0 if the key holds a list, 1 otherwise.
+ini::isList() {
+    # $1 is a checked prefix plus hex digits, so this is safe.
+    eval "[[ -n \"\${$1[1]+_}\" ]]"
 }
 
 
@@ -224,13 +241,8 @@ ini::isName() {
 #
 # Returns 1 if the target or prefix is not a valid variable name.
 ini::keyName() {
-    local LC_ALL name part target
+    local name part target
 
-    # Encode bytes, not characters, in every locale. string::toHex only sets
-    # LC_CTYPE, which LC_ALL overrides; with LC_ALL=C.UTF-8 on Bash 3.2 every
-    # character starting with the same byte got the same code, so `[ä]` and
-    # `[Ä]` were one section.
-    LC_ALL=C
     target=${1-}
     ini::isName "$target" || return 1
     ini::isName "${2-}" || return 1
@@ -238,18 +250,96 @@ ini::keyName() {
     name=$1
 
     if [[ $# -gt 1 ]]; then
-        ini::caseName part "$1" "$2"
-        string::toHex part "$part"
+        ini::encodeName part "$1" "$2"
         name+="_$part"
 
         if [[ $# -gt 2 ]]; then
-            ini::caseName part "$1" "$3"
-            string::toHex part "$part"
+            ini::encodeName part "$1" "$3"
             name+="_$part"
         fi
     fi
 
     local "$target" && assign::value "$target" "$name"
+}
+
+
+# Private: Hex encodes a section or key name as it is stored, after
+# ini::caseName. string::toHex encodes bytes, not characters, in every
+# locale.
+#
+# $1 - Target variable.
+# $2 - Prefix, required. It must already be checked with ini::isName.
+# $3 - Section or key name.
+#
+# Returns nothing.
+ini::encodeName() {
+    local name
+
+    ini::caseName name "$2" "${3-}"
+    string::toHex name "$name"
+
+    local "$1" && assign::value "$1" "$name"
+}
+
+
+# Private: Adds a section to the list of sections unless it is already
+# there. A section is in the list exactly when its key list exists, so this
+# does not scan the list.
+#
+# $1 - Prefix, already checked and initialized.
+# $2 - Section name as it is stored (after ini::caseName).
+# $3 - Encoded name of the section's key list (from ini::keyName).
+#
+# Returns nothing.
+ini::addSection() {
+    if ! declare -p "$3" > /dev/null 2>&1; then
+        # Both names are checked prefixes plus hex digits, so this is safe.
+        eval "$1[\${#$1[@]}]=\$2; $3=()"
+    fi
+}
+
+
+# Private: Adds a value to a key, adding the key to its section's key list
+# when it is new. A key is in the list exactly when its value is set, so
+# this does not scan the list.
+#
+# $1 - Encoded name of the section's key list. The section must exist.
+# $2 - Key name as it is stored (after ini::caseName).
+# $3 - Encoded name of the key.
+# $4 - Value.
+#
+# Returns nothing.
+ini::addValue() {
+    # Both names are checked prefixes plus hex digits, so this is safe. A
+    # second value turns the string into an array; the first stays at 0.
+    # With `set -u`, "${#name[@]}" fails when name is an empty string, so
+    # ini::isList tells a string apart by it having no element 1.
+    if [[ -z "${!3+_}" ]]; then
+        eval "$1[\${#$1[@]}]=\$2; $3=\$4"
+    elif ini::isList "$3"; then
+        eval "$3[\${#$3[@]}]=\$4"
+    else
+        eval "$3[1]=\$4"
+    fi
+}
+
+
+# Private: Removes spaces, tabs, carriage returns and newlines from both
+# ends of a string. The same as string::trim, but faster.
+#
+# $1 - Target variable.
+# $2 - The string.
+#
+# Returns nothing.
+ini::trim() {
+    local space string
+
+    space=$' \t\r\n'
+    string=${2-}
+    string=${string#"${string%%[!$space]*}"}
+    string=${string%"${string##*[!$space]}"}
+
+    local "$1" && assign::value "$1" "$string"
 }
 
 
@@ -278,6 +368,11 @@ ini::keyName() {
 #   PREFIX=(array of unencoded section names)
 #   PREFIX_SECTIONENCODED=(array of unencoded key names)
 #   PREFIX_SECTIONENCODED_KEYENCODED=value
+#
+# Sections are listed in the order their headers first appear, once each,
+# including sections that have no keys. (Before 2.3.0, a section was listed
+# only once it had a key, so `[name]` alone was not listed and sections
+# were in the order of their first key.)
 #
 # Duplicated section names are merged together. Duplicated keys will have their
 # values changed into an array so all of the values will be captured, in
@@ -315,9 +410,11 @@ ini::keyName() {
 #   ini::getLast path "$prefix" Alpha Path
 #   # path="~/src/alpha"
 #
+# Parsing into a prefix that is in use replaces what it held.
+#
 # Returns 1 if the prefix is not a valid variable name.
 ini::parse() {
-    local IFS keepCase key line prefix section value
+    local IFS keepCase key keyEncoded keyName line prefix section sectionEncoded value
 
     keepCase=
 
@@ -328,8 +425,13 @@ ini::parse() {
 
     prefix=${1-}
     ini::isName "$prefix" || return 1
-    section=
     IFS=$'\n'
+
+    # Start from nothing, so names left from an earlier parse with this
+    # prefix can not be mistaken for sections and keys of this one.
+    if declare -p "$prefix" > /dev/null 2>&1; then
+        ini::remove "$prefix"
+    fi
 
     if [[ -n "$keepCase" ]]; then
         assign::value "${prefix}_KEEP_CASE" true
@@ -339,10 +441,17 @@ ini::parse() {
 
     ini::initializePrefix "$prefix"
 
+    # The root section is already in the list.
+    sectionEncoded=${prefix}_
+
     # The here-string below always ends with a newline, so the last line is
     # read even when the contents do not end with one.
+    #
+    # The section's stored and encoded names are worked out once, at its
+    # header, and new sections and keys are found without scanning lists,
+    # so parsing time grows linearly with the size of the file.
     while read -r line; do
-        string::trim line "$line"
+        ini::trim line "$line"
 
         #: Skip comments starting with # or ;
         if [[ "${line:0:1}" == "#" || "${line:0:1}" == ";" ]]; then
@@ -350,9 +459,12 @@ ini::parse() {
         fi
 
         if [[ "${line:0:1}" == '[' ]] && [[ "${line:${#line}-1}" == "]" ]]; then
-            #: Remove brackets
-            line=${line:1:${#line}-2}
-            string::trim section "$line"
+            #: Remove brackets. A section is listed even if it has no keys.
+            ini::trim section "${line:1:${#line}-2}"
+            ini::caseName section "$prefix" "$section"
+            string::toHex sectionEncoded "$section"
+            sectionEncoded=${prefix}_$sectionEncoded
+            ini::addSection "$prefix" "$section" "$sectionEncoded"
         elif [[ -n "$line" ]]; then
             #: Split at the first "=". `read` with IFS="=" would drop a
             #: single "=" at the end of the value, as in "token=abc=".
@@ -363,11 +475,13 @@ ini::parse() {
                 value=${line#*=}
             fi
 
-            string::trim key "$key"
+            ini::trim key "$key"
 
             if [[ -n "$key" ]]; then
-                string::trim value "$value"
-                ini::set "$prefix" "$section" "$key" "$value"
+                ini::trim value "$value"
+                ini::caseName keyName "$prefix" "$key"
+                string::toHex keyEncoded "$keyName"
+                ini::addValue "$sectionEncoded" "$keyName" "${sectionEncoded}_$keyEncoded" "$value"
             fi
         fi
     done <<< "${2-}"
@@ -512,40 +626,20 @@ ini::removeFromList() {
 #
 # Returns 1 if the prefix is not a valid variable name.
 ini::set() {
-    local keyEncoded keys keyUpper previousValue sectionEncoded sectionUpper sections
+    local keyEncoded keyName sectionEncoded sectionName
 
     ini::isName "${1-}" || return 1
 
-    # Values are read with ini::get. assign::byRef and assign::value would
-    # unset this function's locals and write to the caller's variables.
     if ! is::array "$1"; then
         ini::initializePrefix "$1"
     fi
 
-    ini::get sections "$1"
-
-    ini::caseName sectionUpper "$1" "$2"
-    ini::keyName sectionEncoded "$1" "$2"
-    ini::caseName keyUpper "$1" "$3"
-    ini::keyName keyEncoded "$1" "$2" "$3"
-
-    if array::contains "$sectionUpper" ${sections[@]+"${sections[@]}"}; then
-        ini::get keys "$1" "$2"
-    else
-        sections[${#sections[@]}]=$sectionUpper
-        assign::array "$1" "${sections[@]}"
-        keys=()
-    fi
-
-    if array::contains "$keyUpper" ${keys[@]+"${keys[@]}"}; then
-        # A single value is a string and "${previousValue[@]}" still works.
-        ini::get previousValue "$1" "$2" "$3"
-        assign::array "$keyEncoded" "${previousValue[@]}" "$4"
-    else
-        keys[${#keys[@]}]=$keyUpper
-        assign::array "$sectionEncoded" "${keys[@]}"
-        assign::value "$keyEncoded" "$4"
-    fi
+    ini::caseName sectionName "$1" "${2-}"
+    ini::keyName sectionEncoded "$1" "${2-}"
+    ini::caseName keyName "$1" "${3-}"
+    ini::encodeName keyEncoded "$1" "${3-}"
+    ini::addSection "$1" "$sectionName" "$sectionEncoded"
+    ini::addValue "$sectionEncoded" "$keyName" "${sectionEncoded}_$keyEncoded" "${4-}"
 }
 
 # Transfers the in-memory contents of the INI file back into a string.
@@ -556,7 +650,8 @@ ini::set() {
 # shall be eliminated.
 #
 # Think of it as a cleansing to see what's really parsed instead of losing
-# data.
+# data. A section with no keys is written as its header alone. (Before
+# 2.3.0, sections with no keys were left out.)
 #
 # $1 - Destination variable name for the string.
 # $2 - INI prefix
@@ -575,28 +670,25 @@ ini::toString() {
         keys=()
         ini::get keys "$prefix" "$section"
 
-        if [[ "${#keys[@]}" -gt 0 ]]; then
-            # Skipping the section name for root entries always works
-            # because it's always hardcoded as the first section name.
-            if [[ -n "$section" ]]; then
-                result="${result}[$section]$nl"
-            fi
-
-            for key in "${keys[@]}"; do
-                values=()
-                ini::get values "$prefix" "$section" "$key"
-
-                if is::array values; then
-                    for value in "${values[@]}"; do
-                        result="$result$key=$value$nl"
-                    done
-                else
-                    result="$result$key=${values[0]}$nl"
-                fi
-            done
-
-            result="$result$nl"
+        # The root section is always the first one in the list. It has no
+        # header and is left out when it has no keys. Other sections are
+        # written even when they have no keys.
+        if [[ -n "$section" ]]; then
+            result="${result}[$section]$nl"
+        elif [[ "${#keys[@]}" -eq 0 ]]; then
+            continue
         fi
+
+        for key in ${keys[@]+"${keys[@]}"}; do
+            values=()
+            ini::get values "$prefix" "$section" "$key"
+
+            for value in "${values[@]}"; do
+                result="$result$key=$value$nl"
+            done
+        done
+
+        result="$result$nl"
     done
 
     local "$1" && assign::value "$1" "$result"

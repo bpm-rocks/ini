@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+
+# bpm and the library are sourced from paths ShellCheck can not follow.
+# shellcheck disable=SC1091
+. bpm
+bpm::include unittest
+unittest::run
+
+unittest::setup() {
+    bpm::include array || return 1
+    bpm::include string || return 1
+    . ../libini
+}
+
+# Checks that the array named $1 holds exactly the remaining arguments.
+listIs() {
+    local actual expected
+
+    eval "actual=\"\${$1[*]+\"\${$1[*]}\"}|\${#$1[@]}\""
+    shift
+    expected="$*|$#"
+
+    if [[ "$actual" != "$expected" ]]; then
+        echo "Expected [$expected], got [$actual]" >&2
+
+        return 1
+    fi
+}
+
+unittest::case::section-without-keys-is-listed() {
+    local result
+
+    ini::parse ini $'[empty]\n[full]\nk=v\n[last]' || return 1
+    ini::get result ini
+    listIs result "" EMPTY FULL LAST || return 1
+    ini::get result ini empty
+    listIs result || return 1
+    ini::get result ini last
+    listIs result
+}
+
+unittest::case::sections-in-header-order-once() {
+    local result
+
+    ini::parse ini $'[a]\n[b]\nx=1\n[A]\ny=2\n[ b ]\n[]\nz=3' || return 1
+    ini::get result ini
+    listIs result "" A B || return 1
+    ini::get result ini a
+    listIs result Y || return 1
+    ini::get result ini b
+    listIs result X || return 1
+    ini::get result ini ""
+    listIs result Z
+}
+
+unittest::case::keys-added-to-empty-section() {
+    local result
+
+    ini::parse ini $'[empty]' || return 1
+    ini::set ini empty k v || return 1
+    ini::set ini new k v || return 1
+    ini::get result ini
+    listIs result "" EMPTY NEW || return 1
+    ini::get result ini empty
+    listIs result K || return 1
+    ini::getLast result ini empty k
+    [[ "$result" == v ]]
+}
+
+unittest::case::to-string-writes-empty-sections() {
+    local result
+
+    ini::parse ini $'[empty]\n[full]\nk=v' || return 1
+    ini::toString result ini || return 1
+    [[ "$result" == $'[EMPTY]\n\n[FULL]\nK=v\n\n' ]]
+}
+
+unittest::case::remove-empty-section() {
+    local result
+
+    ini::parse ini $'[empty]\n[full]\nk=v' || return 1
+    ini::remove ini empty || return 1
+    ini::get result ini
+    listIs result "" FULL
+}
+
+unittest::case::parse-again-replaces-contents() {
+    local result
+
+    ini::parse ini $'[a]\nk=1\n[b]\nj=1' || return 1
+    ini::parse ini $'[a]\nk=2' || return 1
+    ini::get result ini
+    listIs result "" A || return 1
+    ini::getAll result ini a k
+    listIs result 2 || return 1
+    ini::get result ini b
+    listIs result || return 1
+    ini::getAll result ini b j
+    listIs result
+}
+
+# Parsing used to look for each section and key by scanning lists and
+# checking for arrays in subshells, so a file with many sections took time
+# that grew with the square of their number.
+unittest::case::parse-does-not-scan-lists() {
+    local content i result scans
+
+    scans=0
+    array::contains() {
+        scans=$((scans + 1))
+    }
+    is::array() {
+        scans=$((scans + 1))
+    }
+    content=
+
+    for ((i = 0; i < 20; i++)); do
+        content+="[s$i]"$'\n'"k=$i"$'\n'"k=again"$'\n'
+    done
+
+    ini::parse ini "$content" || return 1
+    [[ "$scans" -eq 0 ]] || return 1
+    ini::get result ini
+    [[ "${#result[@]}" -eq 21 ]] || return 1
+    ini::getAll result ini s19 k
+    listIs result 19 again || return 1
+    ini::getLast result ini s7 k
+    [[ "$result" == again ]] || return 1
+    [[ "$scans" -eq 0 ]]
+}
