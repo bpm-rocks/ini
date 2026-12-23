@@ -106,9 +106,13 @@ unittest::case::parse-does-not-scan-lists() {
     local content i result scans
 
     scans=0
+
+    # These replace the library's functions to count calls to them.
+    # shellcheck disable=SC2329
     array::contains() {
         scans=$((scans + 1))
     }
+    # shellcheck disable=SC2329
     is::array() {
         scans=$((scans + 1))
     }

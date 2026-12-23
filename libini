@@ -336,8 +336,8 @@ ini::trim() {
 
     space=$' \t\r\n'
     string=${2-}
-    string=${string#"${string%%[!$space]*}"}
-    string=${string%"${string##*[!$space]}"}
+    string=${string#"${string%%[!"$space"]*}"}
+    string=${string%"${string##*[!"$space"]}"}
 
     local "$1" && assign::value "$1" "$string"
 }
